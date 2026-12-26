@@ -1,0 +1,15 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: neatnest
+      POSTGRES_PASSWORD: neatnest
+      POSTGRES_DB: neatnest_test
+    ports:
+      - "127.0.0.1:54329:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "neatnest", "-d", "neatnest_test"]
+      interval: 1s
+      retries: 30

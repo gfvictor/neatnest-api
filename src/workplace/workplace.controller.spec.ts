@@ -9,7 +9,9 @@ describe("WorkplaceController", () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [WorkplaceController],
       providers: [WorkplaceService],
-    }).compile();
+    })
+      .useMocker(() => ({}))
+      .compile();
 
     controller = module.get<WorkplaceController>(WorkplaceController);
   });

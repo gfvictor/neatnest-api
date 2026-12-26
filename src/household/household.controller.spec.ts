@@ -9,7 +9,9 @@ describe("HouseholdController", () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [HouseholdController],
       providers: [HouseholdService],
-    }).compile();
+    })
+      .useMocker(() => ({}))
+      .compile();
 
     controller = module.get<HouseholdController>(HouseholdController);
   });

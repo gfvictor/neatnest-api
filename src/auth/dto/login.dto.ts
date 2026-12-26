@@ -1,11 +1,11 @@
-import { IsString, MinLength, IsNotEmpty } from "class-validator";
+import { IsEmail, IsNotEmpty, IsString, MaxLength } from "class-validator";
 
 export class LoginDto {
-  @IsString()
-  @IsNotEmpty({ message: "The identifier (username or email) is mandatory" })
-  identifier: string;
+  @IsEmail()
+  email: string;
 
   @IsString()
-  @MinLength(6, { message: "The password need to have at least 6 characters" })
+  @IsNotEmpty()
+  @MaxLength(200)
   password: string;
 }

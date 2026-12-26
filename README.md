@@ -50,8 +50,9 @@ enhance security and accessibility.
 ## Technology Stack
 - **NestJS** - Node.js framework for building efficient and scalable server-side applications.
 - **Prisma ORM** - Modern database toolkit to streamline interactions with PostgreSQL.
-- **PostgreSQL** - Relational database solution hosted via Supabase.
-- **Supabase Auth** - Handles authentication and JWT issuance; a signup strategy provisions the local `User` profile on first sign-in.
+- **PostgreSQL** - Relational database, self-hosted with Dokku.
+- **JWT + scrypt** - Built-in authentication with short-lived access tokens and renewable sessions.
+- **Cloudflare R2** - Stores the photos, served from a public custom domain.
 - **Class-validator** - Enables robust DTO-based request validation.
 - **Swagger** - API documentation and interactive testing.
 
@@ -65,7 +66,9 @@ enhance security and accessibility.
 _Ensure that the following dependencies are installed before proceeding:_
 
 - Node.js (v18+)
-- PostgreSQL database (Supabase recommended)
+- PostgreSQL database (v17)
+- Cloudflare R2 bucket with public read access
+- Docker (only for the end-to-end tests)
 - NPM or Yarn
 
 ### Clone the Repository
@@ -83,10 +86,14 @@ npm install
 Create a <code>.env</code> file in the root directory and set the necessary configurations:
 ```dotenv
 DATABASE_URL=postgresql://user:password@host:port/dbname
-DIRECT_URL=provided-by-supabase
-SUPABASE_URL=provided-by-supabase
-SUPABASE_KEY=provided-by-supabase
-JWT_SECRET_KEY=your_jwt_secret
+JWT_SECRET=output-of-openssl-rand-hex-32
+R2_ACCOUNT_ID=cloudflare-account-id
+R2_ACCESS_KEY_ID=provided-by-cloudflare
+R2_SECRET_ACCESS_KEY=provided-by-cloudflare
+R2_BUCKET_NAME=your-bucket
+R2_PUBLIC_URL=https://photos.example.com
+DESKTOP_TESTING_ORIGIN=https://app.example.com,http://localhost:4200
+ALLOW_PUBLIC_SIGNUP=false
 PORT=3000
 TZ=your-timezone
 ```
@@ -127,6 +134,19 @@ npm run build
 npm run start
 ```
 
+### Set a User's Password
+Reads the password without echoing it and ends that user's sessions.
+```bash
+npm run set-password -- user@example.com
+```
+
+### Tests
+```bash
+npm test
+npm run test:db
+npm run test:e2e
+```
+
 **[Back to Index](#index)**
 
 ---
@@ -137,7 +157,7 @@ The database follows a relational structure using **PostgreSQL**,  managed via *
 ### User Table (<code>User</code>)
 | Column      | Type     | Constraints                                        |
 |-------------|----------|-----------------------------------------------------|
-| id          | String   | Primary key (Supabase Auth user id)                |
+| id          | String   | Primary key                                        |
 | name        | String   | Not null                                           |
 | email       | String   | Unique, Not null                                   |
 | avatar      | String   | Nullable                                           |

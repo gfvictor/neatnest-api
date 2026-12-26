@@ -1,31 +1,43 @@
-import { Injectable, BadRequestException } from "@nestjs/common";
-import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { Injectable, BadRequestException, Logger } from "@nestjs/common";
+import {
+  DeleteObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { ConfigService } from "@nestjs/config";
 import * as sharp from "sharp";
 
 @Injectable()
 export class StorageService {
-  private supabase: SupabaseClient<any, any, "public", any, any>;
+  private readonly logger = new Logger(StorageService.name);
+  private readonly client: S3Client;
+  private readonly bucket: string;
+  private readonly baseUrl: string;
 
-  constructor(private readonly configService: ConfigService) {
-    this.supabase = createClient(
-      this.configService.get<string>("SUPABASE_URL") ?? "",
-      this.configService.get<string>("SUPABASE_KEY") ?? "",
-    );
-  }
+  constructor(configService: ConfigService) {
+    const accountId = configService.getOrThrow<string>("R2_ACCOUNT_ID");
 
-  private getBaseUrl(): string {
-    return `${this.configService.get<string>("SUPABASE_URL")}/storage/v1/object/public/${this.configService.get<string>("SUPABASE_BUCKET")}/`;
+    this.bucket = configService.getOrThrow<string>("R2_BUCKET_NAME");
+    this.baseUrl = `${configService.getOrThrow<string>("R2_PUBLIC_URL").replace(/\/+$/, "")}/`;
+    this.client = new S3Client({
+      region: "auto",
+      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+      credentials: {
+        accessKeyId: configService.getOrThrow<string>("R2_ACCESS_KEY_ID"),
+        secretAccessKey: configService.getOrThrow<string>(
+          "R2_SECRET_ACCESS_KEY",
+        ),
+      },
+    });
   }
 
   getFileUrl(filePath: string): string {
-    return `${this.getBaseUrl()}${filePath}`;
+    return `${this.baseUrl}${filePath}`;
   }
 
   extractFileFromUrl(url: string): string | null {
-    const baseUrl = this.getBaseUrl();
-    if (url && url.startsWith(baseUrl)) {
-      return url.replace(baseUrl, "");
+    if (url && url.startsWith(this.baseUrl)) {
+      return url.slice(this.baseUrl.length);
     }
     return null;
   }
@@ -53,50 +65,51 @@ export class StorageService {
       throw new BadRequestException("User role not allowed to upload");
     }
 
-    let processedBuffer = fileBuffer;
-    let finalMimeType = mimeType;
-    let finalFileName = fileName;
-
-    if (mimeType.startsWith("image/")) {
-      try {
-        processedBuffer = await sharp(fileBuffer)
-          .rotate()
-          .resize({ width: 1080, withoutEnlargement: true })
-          .webp({ quality: 80, effort: 0 })
-          .toBuffer();
-
-        finalMimeType = "image/webp";
-        const nameWithoutExt =
-          fileName.substring(0, fileName.lastIndexOf(".")) || fileName;
-        finalFileName = `${nameWithoutExt}.webp`;
-      } catch (err) {
-        throw new BadRequestException(`Image processing failed: ${err}`);
-      }
+    if (!mimeType.startsWith("image/")) {
+      throw new BadRequestException("Only images are allowed");
     }
 
-    const filePath = `${folder}/${Date.now()}-${finalFileName}`;
+    let image: Buffer;
+    try {
+      image = await sharp(fileBuffer)
+        .rotate()
+        .resize({ width: 1080, withoutEnlargement: true })
+        .webp({ quality: 80, effort: 0 })
+        .toBuffer();
+    } catch (err) {
+      throw new BadRequestException(`Image processing failed: ${err}`);
+    }
 
-    const { error } = await this.supabase.storage
-      .from(this.configService.get<string>("SUPABASE_BUCKET") ?? "")
-      .upload(filePath, processedBuffer, {
-        contentType: finalMimeType,
-        metadata: { owner: userId, role: userRole },
-      });
+    const nameWithoutExt =
+      fileName.substring(0, fileName.lastIndexOf(".")) || fileName;
+    const filePath = `${folder}/${Date.now()}-${nameWithoutExt}.webp`;
 
-    if (error) {
-      throw new BadRequestException(`Upload failed: ${error.message}`);
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: filePath,
+          Body: image,
+          ContentType: "image/webp",
+          Metadata: { owner: userId, role: userRole },
+        }),
+      );
+    } catch (err) {
+      this.logger.error(`Upload failed: ${err}`);
+      throw new BadRequestException("Upload failed");
     }
 
     return this.getFileUrl(filePath);
   }
 
   async deleteFile(filePath: string) {
-    const { error } = await this.supabase.storage
-      .from(this.configService.get<string>("SUPABASE_BUCKET") ?? "")
-      .remove([filePath]);
-
-    if (error) {
-      throw new BadRequestException(`Error deleting file: ${error.message}`);
+    try {
+      await this.client.send(
+        new DeleteObjectCommand({ Bucket: this.bucket, Key: filePath }),
+      );
+    } catch (err) {
+      this.logger.error(`Error deleting file: ${err}`);
+      throw new BadRequestException("Error deleting file");
     }
 
     return { message: "File successfully deleted" };
@@ -111,7 +124,7 @@ export class StorageService {
     try {
       await this.deleteFile(filePath);
     } catch (err) {
-      console.error(`Failed to delete file by URL: ${err}`);
+      this.logger.error(`Failed to delete file by URL: ${err}`);
     }
   }
 }

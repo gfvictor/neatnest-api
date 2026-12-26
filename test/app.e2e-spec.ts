@@ -1,25 +1,330 @@
-import { Test, TestingModule } from "@nestjs/testing";
+import { S3Client } from "@aws-sdk/client-s3";
 import { INestApplication } from "@nestjs/common";
+import { JwtService } from "@nestjs/jwt";
+import { Test } from "@nestjs/testing";
+import * as sharp from "sharp";
 import * as request from "supertest";
 import { App } from "supertest/types";
-import { AppModule } from "./../src/app.module";
+import { AppModule } from "../src/app.module";
+import { AuthService, AuthTokens } from "../src/auth/auth.service";
+import { PrismaService } from "../src/prisma/prisma.service";
 
-describe("AppController (e2e)", () => {
+describe("NeatNest API (e2e)", () => {
+  const PASSWORD = "correct horse battery";
   let app: INestApplication<App>;
+  let prisma: PrismaService;
+  let auth: AuthService;
+  let send: jest.SpyInstance;
+  let clientIp = 0;
 
-  beforeEach(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+  const http = () => request(app.getHttpServer());
+  const login = (email: string, password: string) =>
+    http()
+      .post("/auth/login")
+      .set("cf-connecting-ip", `10.0.0.${++clientIp}`)
+      .send({ email, password });
+  const bearer = (tokens: AuthTokens) => `Bearer ${tokens.accessToken}`;
+
+  const migratedUser = (id: string, email: string) =>
+    prisma.user.create({
+      data: {
+        id,
+        email,
+        name: id,
+        household: {
+          create: {
+            rooms: {
+              create: {
+                id: `room-${id}`,
+                name: "Quarto",
+                containers: {
+                  create: {
+                    id: `container-${id}`,
+                    name: "Caixa",
+                    objects: {
+                      create: { id: `object-${id}`, name: "Cabo", quantity: 2 },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        workplace: { create: {} },
+      },
+    });
+
+  const signIn = async (email: string): Promise<AuthTokens> => {
+    const res = await login(email, PASSWORD).expect(200);
+    return res.body as AuthTokens;
+  };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
-
-    app = moduleFixture.createNestApplication();
+    app = module.createNestApplication();
     await app.init();
+    prisma = app.get(PrismaService);
+    auth = app.get(AuthService);
+
+    const [{ db }] = await prisma.$queryRaw<
+      { db: string }[]
+    >`select current_database() as db`;
+    if (db !== "neatnest_test") throw new Error(`Refusing to wipe ${db}`);
   });
 
-  it("/ (GET)", () => {
-    return request(app.getHttpServer())
-      .get("/")
-      .expect(200)
-      .expect("Hello World!");
+  beforeEach(async () => {
+    await prisma.$executeRaw`truncate "User", "Household", "Workplace" cascade`;
+    send = jest
+      .spyOn(S3Client.prototype, "send")
+      .mockImplementation(() => undefined);
+    process.env.ALLOW_PUBLIC_SIGNUP = "false";
+
+    await migratedUser("ana", "ana@test.dev");
+    await migratedUser("bia", "bia@test.dev");
+    await auth.setPassword("ana@test.dev", PASSWORD);
+    await auth.setPassword("bia@test.dev", PASSWORD);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+  afterAll(() => app.close());
+
+  describe("login", () => {
+    it("gives a migrated user access to the data they already had", async () => {
+      const tokens = await signIn("ana@test.dev");
+
+      const me = await http()
+        .get("/user/current")
+        .set("Authorization", bearer(tokens))
+        .expect(200);
+      expect(me.body).toMatchObject({ id: "ana", email: "ana@test.dev" });
+
+      const objects = await http()
+        .get("/object/container/container-ana")
+        .set("Authorization", bearer(tokens))
+        .expect(200);
+      expect(objects.body).toMatchObject([{ id: "object-ana", quantity: 2 }]);
+      expect(await prisma.household.count()).toBe(2);
+    });
+
+    it("ignores case and spaces around the e-mail", async () => {
+      await login("ANA@test.dev", PASSWORD).expect(200);
+    });
+
+    it("answers the same for a wrong password and an unknown e-mail", async () => {
+      const wrong = await login("ana@test.dev", "nope nope").expect(401);
+      const unknown = await login("nobody@test.dev", PASSWORD).expect(401);
+      expect(wrong.body).toEqual(unknown.body);
+    });
+
+    it("refuses users without a password and deleted users", async () => {
+      await migratedUser("caio", "caio@test.dev");
+      await login("caio@test.dev", PASSWORD).expect(401);
+
+      const tokens = await signIn("ana@test.dev");
+      await prisma.user.update({
+        where: { id: "ana" },
+        data: { deletedAt: new Date() },
+      });
+      await login("ana@test.dev", PASSWORD).expect(401);
+      await http()
+        .get("/user/current")
+        .set("Authorization", bearer(tokens))
+        .expect(401);
+      await http().post("/auth/refresh").send(tokens).expect(401);
+    });
+
+    it("rejects malformed bodies", async () => {
+      await http()
+        .post("/auth/login")
+        .set("cf-connecting-ip", "10.1.0.1")
+        .send({ email: { contains: "@" }, password: PASSWORD })
+        .expect(400);
+    });
+
+    it("limits attempts per client, not for everyone", async () => {
+      const attempt = (ip: string) =>
+        http()
+          .post("/auth/login")
+          .set("cf-connecting-ip", ip)
+          .send({ email: "x", password: "y" });
+
+      for (let i = 0; i < 10; i++) await attempt("10.2.0.1").expect(400);
+      await attempt("10.2.0.1").expect(429);
+      await attempt("10.2.0.2").expect(400);
+    });
+  });
+
+  describe("session", () => {
+    it("refreshes, slides the expiry and ends on logout", async () => {
+      const tokens = await signIn("ana@test.dev");
+      const soon = new Date(Date.now() + 60_000);
+      await prisma.session.updateMany({ data: { expiresAt: soon } });
+
+      const res = await http().post("/auth/refresh").send(tokens).expect(200);
+      const refreshed = res.body as AuthTokens;
+      await http()
+        .get("/user/current")
+        .set("Authorization", bearer(refreshed))
+        .expect(200);
+      const session = await prisma.session.findFirstOrThrow();
+      expect(session.expiresAt.getTime()).toBeGreaterThan(soon.getTime());
+
+      await http().post("/auth/logout").send(refreshed).expect(204);
+      await http().post("/auth/refresh").send(refreshed).expect(401);
+    });
+
+    it("rejects an expired session", async () => {
+      const tokens = await signIn("ana@test.dev");
+      await prisma.session.updateMany({ data: { expiresAt: new Date(0) } });
+      await http().post("/auth/refresh").send(tokens).expect(401);
+    });
+
+    it("does not store the refresh token in clear", async () => {
+      const tokens = await signIn("ana@test.dev");
+      const session = await prisma.session.findFirstOrThrow();
+      expect(session.tokenHash).not.toBe(tokens.refreshToken);
+    });
+
+    it("ends that user's sessions when the password changes", async () => {
+      const ana = await signIn("ana@test.dev");
+      const bia = await signIn("bia@test.dev");
+      await auth.setPassword("ana@test.dev", "a brand new one");
+
+      await http().post("/auth/refresh").send(ana).expect(401);
+      await http().post("/auth/refresh").send(bia).expect(200);
+      await login("ana@test.dev", PASSWORD).expect(401);
+      await login("ana@test.dev", "a brand new one").expect(200);
+    });
+
+    it("rejects missing, expired and foreign access tokens", async () => {
+      const get = (token: string) =>
+        http().get("/user/current").set("Authorization", `Bearer ${token}`);
+      const claims = { sub: "ana", email: "ana@test.dev", role: "USER" };
+      const jwt = app.get(JwtService, { strict: false });
+
+      await http().get("/user/current").expect(401);
+      await get(jwt.sign(claims, { expiresIn: -1 })).expect(401);
+      await get(jwt.sign(claims, { secret: "other" })).expect(401);
+      await get(jwt.sign({ ...claims, sub: "ghost" })).expect(401);
+      expect(await prisma.user.count()).toBe(2);
+    });
+  });
+
+  describe("register", () => {
+    const register = (body: object) =>
+      http()
+        .post("/auth/register")
+        .set("cf-connecting-ip", `10.3.0.${++clientIp}`)
+        .send(body);
+    const caio = { name: "Caio", email: "Caio@test.dev", password: PASSWORD };
+
+    it("is closed by default", async () => {
+      await register(caio).expect(403);
+      expect(await prisma.user.count()).toBe(2);
+    });
+
+    it("creates a plain user when open, whatever role is asked for", async () => {
+      process.env.ALLOW_PUBLIC_SIGNUP = "true";
+      await register({ ...caio, role: "ADMIN" }).expect(201);
+      await login("caio@test.dev", PASSWORD).expect(200);
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { email: "caio@test.dev" },
+      });
+      expect(user.role).toBe("USER");
+      expect(user.householdId && user.workplaceId).toBeTruthy();
+
+      await register({ ...caio, email: "ANA@test.dev" }).expect(409);
+    });
+  });
+
+  describe("photos", () => {
+    let photo: Buffer;
+    beforeAll(async () => {
+      photo = await sharp({
+        create: { width: 2000, height: 1000, channels: 3, background: "red" },
+      })
+        .jpeg()
+        .toBuffer();
+    });
+
+    const upload = (tokens: AuthTokens, path: string, body = photo) =>
+      http()
+        .patch(path)
+        .set("Authorization", bearer(tokens))
+        .attach("file", body, { filename: "a.jpg", contentType: "image/jpeg" });
+    const commands = () =>
+      send.mock.calls.map(
+        ([command]: [{ input: Record<string, unknown> }]) => ({
+          name: command.constructor.name,
+          input: command.input,
+        }),
+      );
+
+    it("uploads, replaces and removes an object's photo", async () => {
+      const tokens = await signIn("ana@test.dev");
+
+      const first = await upload(tokens, "/object/object-ana/image").expect(
+        200,
+      );
+      const { image } = first.body as { image: string };
+      expect(image).toMatch(/^https:\/\/photos\.test\/objects\/.+\.webp$/);
+      const [put] = commands();
+      expect(put).toMatchObject({
+        name: "PutObjectCommand",
+        input: { Bucket: "e2e-bucket", ContentType: "image/webp" },
+      });
+      expect(`https://photos.test/${put.input.Key as string}`).toBe(image);
+      const meta = await sharp(put.input.Body as Buffer).metadata();
+      expect(meta).toMatchObject({ format: "webp", width: 1080, height: 540 });
+
+      send.mockClear();
+      await upload(tokens, "/object/object-ana/image").expect(200);
+      expect(commands()).toContainEqual({
+        name: "DeleteObjectCommand",
+        input: { Bucket: "e2e-bucket", Key: put.input.Key },
+      });
+
+      send.mockClear();
+      const cleared = await http()
+        .patch("/object/object-ana")
+        .set("Authorization", bearer(tokens))
+        .send({ image: null })
+        .expect(200);
+      expect((cleared.body as { image: null }).image).toBeNull();
+      expect(commands().map((c) => c.name)).toEqual(["DeleteObjectCommand"]);
+    });
+
+    it("uploads a container's photo", async () => {
+      const tokens = await signIn("ana@test.dev");
+      const res = await upload(tokens, "/container/container-ana/image").expect(
+        200,
+      );
+      expect((res.body as { image: string }).image).toMatch(
+        /^https:\/\/photos\.test\/containers\//,
+      );
+    });
+
+    it("rejects files that are not images", async () => {
+      const tokens = await signIn("ana@test.dev");
+      await upload(
+        tokens,
+        "/object/object-ana/image",
+        Buffer.from("<script>"),
+      ).expect(400);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("keeps one household out of another", async () => {
+      const bia = await signIn("bia@test.dev");
+      const read = await http()
+        .get("/object/object-ana")
+        .set("Authorization", bearer(bia));
+      expect([403, 404]).toContain(read.status);
+      const write = await upload(bia, "/object/object-ana/image");
+      expect([403, 404]).toContain(write.status);
+      expect(send).not.toHaveBeenCalled();
+    });
   });
 });

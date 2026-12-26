@@ -1,7 +1,6 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { StorageService } from "../storage/storage.service";
-import { CreateUserDto } from "./dto/create-user.dto";
 import { UpdateUserDto } from "./dto/update-user.dto";
 import { Role } from "@prisma/client";
 
@@ -16,22 +15,6 @@ export class UserService {
     const user = await this.prisma.user.findUnique({ where: { id } });
     if (!user) throw new NotFoundException("User not found");
     return user;
-  }
-
-  async create(id: string, email: string, data: CreateUserDto) {
-    const household = await this.prisma.household.create({ data: {} });
-    const workplace = await this.prisma.workplace.create({ data: {} });
-
-    return this.prisma.user.create({
-      data: {
-        ...data,
-        id,
-        email,
-        role: data.role ?? Role.USER,
-        householdId: household.id,
-        workplaceId: workplace.id,
-      },
-    });
   }
 
   async findAll() {

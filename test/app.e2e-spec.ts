@@ -239,6 +239,192 @@ describe("NeatNest API (e2e)", () => {
     });
   });
 
+  describe("workplace", () => {
+    const as = (tokens: AuthTokens) => {
+      const call = (method: "get" | "post" | "patch" | "delete") => {
+        return (path: string) =>
+          http()[method](path).set("Authorization", bearer(tokens));
+      };
+      return {
+        get: call("get"),
+        post: call("post"),
+        patch: call("patch"),
+        delete: call("delete"),
+      };
+    };
+    const created = (res: { body: unknown }) => res.body as { id: string };
+
+    const stockedSection = async (tokens: AuthTokens) => {
+      const api = as(tokens);
+      const section = created(
+        await api.post("/section").send({ name: "Recepção" }).expect(201),
+      );
+      const container = created(
+        await api
+          .post("/container")
+          .send({ name: "Armário", sectionId: section.id })
+          .expect(201),
+      );
+      const object = created(
+        await api
+          .post("/object")
+          .send({ name: "Grampeador", quantity: 3, containerId: container.id })
+          .expect(201),
+      );
+      return { section, container, object };
+    };
+
+    it("keeps sections, containers and objects like a household does", async () => {
+      const tokens = await signIn("ana@test.dev");
+      const api = as(tokens);
+      const { section, container, object } = await stockedSection(tokens);
+
+      const containers = await api
+        .get(`/container?sectionId=${section.id}`)
+        .expect(200);
+      expect(containers.body).toMatchObject([{ id: container.id }]);
+
+      const opened = await api.get(`/container/${container.id}`).expect(200);
+      expect(opened.body).toMatchObject({
+        roomId: null,
+        section: { id: section.id, name: "Recepção" },
+        objects: [{ id: object.id, quantity: 3 }],
+      });
+
+      await api.patch(`/object/${object.id}`).send({ quantity: 5 }).expect(200);
+      await api
+        .patch(`/section/${section.id}`)
+        .send({ name: "Entrada" })
+        .expect(200);
+      const detail = await api.get(`/object/${object.id}`).expect(200);
+      expect(detail.body).toMatchObject({
+        quantity: 5,
+        container: { section: { name: "Entrada" } },
+      });
+
+      await api.delete(`/section/${section.id}`).expect(200);
+      await api.get(`/object/${object.id}`).expect(404);
+      await api.get("/object/object-ana").expect(200);
+    });
+
+    it("lists the newest section first", async () => {
+      const api = as(await signIn("ana@test.dev"));
+      for (const name of ["Primeiro", "Segundo", "Terceiro"])
+        await api.post("/section").send({ name }).expect(201);
+      const first = await prisma.section.findFirstOrThrow({
+        where: { name: "Primeiro" },
+      });
+      await api.patch(`/section/${first.id}`).send({ name: "Um" }).expect(200);
+
+      await api.patch(`/section/${first.id}`).send({ name: null }).expect(400);
+
+      const list = await api.get("/section").expect(200);
+      expect((list.body as { name: string }[]).map((s) => s.name)).toEqual([
+        "Terceiro",
+        "Segundo",
+        "Um",
+      ]);
+    });
+
+    it("separates home and work when searching", async () => {
+      const tokens = await signIn("ana@test.dev");
+      const { object } = await stockedSection(tokens);
+      const search = async (q: string, scope: string) => {
+        const res = await as(tokens)
+          .get(`/search?q=${q}&scope=${scope}`)
+          .expect(200);
+        return (res.body as { objects: { id: string }[] }).objects.map(
+          (o) => o.id,
+        );
+      };
+
+      expect(await search("grampeador", "workplace")).toEqual([object.id]);
+      expect(await search("grampeador", "household")).toEqual([]);
+      expect(await search("cabo", "workplace")).toEqual([]);
+    });
+
+    it("creates the workplace of a user who has none", async () => {
+      await prisma.user.update({
+        where: { id: "ana" },
+        data: { workplaceId: null },
+      });
+      const api = as(await signIn("ana@test.dev"));
+      await api.get("/section").expect(404);
+
+      const workplace = created(
+        await api.post("/workplace/create").expect(201),
+      );
+      const current = await api.get("/workplace").expect(200);
+      expect(current.body).toMatchObject({ id: workplace.id });
+      await api.get("/section").expect(200);
+      await api.post("/workplace/create").expect(400);
+    });
+
+    it("rejects sections without a valid name", async () => {
+      const api = as(await signIn("ana@test.dev"));
+      await api.post("/section").send({}).expect(400);
+      await api.post("/section").send({ name: "  " }).expect(400);
+      const { id } = created(
+        await api.post("/section").send({ name: "Copa" }).expect(201),
+      );
+      await api.patch(`/section/${id}`).send({ name: 7 }).expect(400);
+    });
+
+    it("keeps one workplace out of another", async () => {
+      const ana = await signIn("ana@test.dev");
+      const bia = as(await signIn("bia@test.dev"));
+      const { section, container, object } = await stockedSection(ana);
+      const room = await prisma.room.create({
+        data: { name: "Sala", household: { create: {} } },
+      });
+
+      await bia.get(`/section/${section.id}`).expect(404);
+      await bia.patch(`/section/${section.id}`).send({ name: "x" }).expect(404);
+      await bia.delete(`/section/${section.id}`).expect(404);
+      await bia.get(`/object/${object.id}`).expect(403);
+      await bia
+        .post("/container")
+        .send({ name: "x", sectionId: section.id })
+        .expect(403);
+      expect(
+        (await bia.get(`/container?sectionId=${section.id}`)).body,
+      ).toEqual([]);
+      expect((await bia.get(`/container?roomId=${room.id}`)).body).toEqual([]);
+
+      for (const target of [{ sectionId: section.id }, { roomId: room.id }])
+        await bia.patch("/container/container-bia").send(target).expect(403);
+      await bia
+        .patch("/container/container-bia")
+        .send({ section: { connect: { id: section.id } } })
+        .expect(200);
+      expect(
+        await prisma.container.findUnique({ where: { id: "container-bia" } }),
+      ).toMatchObject({ roomId: "room-bia", sectionId: null });
+      expect(
+        await prisma.container.count({ where: { id: container.id } }),
+      ).toBe(1);
+    });
+
+    it("moves a container between home and work without keeping both", async () => {
+      const tokens = await signIn("ana@test.dev");
+      const api = as(tokens);
+      const { section } = await stockedSection(tokens);
+
+      const moved = await api
+        .patch("/container/container-ana")
+        .send({ sectionId: section.id })
+        .expect(200);
+      expect(moved.body).toMatchObject({
+        sectionId: section.id,
+        roomId: null,
+      });
+      await api
+        .patch("/container/container-ana")
+        .send({ sectionId: section.id, roomId: "room-ana" })
+        .expect(400);
+    });
+  });
+
   describe("photos", () => {
     let photo: Buffer;
     beforeAll(async () => {

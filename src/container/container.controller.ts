@@ -50,6 +50,7 @@ export class ContainerController {
   }
 
   @Post()
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async createContainer(
     @Req() req: UserRequest,
     @Body() data: CreateContainerDto,
@@ -78,6 +79,7 @@ export class ContainerController {
   }
 
   @Patch(":id")
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async updateContainer(
     @Req() req: UserRequest,
     @Param("id") containerId: string,

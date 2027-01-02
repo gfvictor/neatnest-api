@@ -14,6 +14,7 @@ export class SectionService {
 
     return this.prisma.section.findMany({
       where: { workplaceId: user.workplaceId },
+      orderBy: { createdAt: "desc" },
     });
   }
 

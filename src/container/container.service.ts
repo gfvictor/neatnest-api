@@ -25,26 +25,16 @@ export class ContainerService {
       );
     }
 
-    if (roomId || sectionId) {
-      return this.prisma.container.findMany({
-        where: {
-          ...(roomId ? { roomId } : {}),
-          ...(sectionId ? { sectionId } : {}),
-        },
-        orderBy: { createdAt: "desc" },
-      });
-    }
-
-    const whereOr: {
-      room?: { householdId: string };
-      section?: { workplaceId: string };
-    }[] = [];
+    const accessConditions: Prisma.ContainerWhereInput[] = [];
     if (user.householdId)
-      whereOr.push({ room: { householdId: user.householdId } });
+      accessConditions.push({ room: { householdId: user.householdId } });
     if (user.workplaceId)
-      whereOr.push({ section: { workplaceId: user.workplaceId } });
+      accessConditions.push({ section: { workplaceId: user.workplaceId } });
 
-    return this.prisma.container.findMany({ where: { OR: whereOr } });
+    return this.prisma.container.findMany({
+      where: { roomId, sectionId, OR: accessConditions },
+      orderBy: { createdAt: "desc" },
+    });
   }
 
   async findOneById(user: User, containerId: string) {
@@ -103,50 +93,40 @@ export class ContainerService {
     });
   }
 
-  async create(user: User, data: CreateContainerDto) {
-    if (data.roomId) {
-      const room = await this.prisma.room.findUnique({
-        where: { id: data.roomId },
-        select: { householdId: true },
-      });
-
-      if (!room) {
-        throw new BadRequestException("Room not found");
-      }
-
-      const userRecord = await this.prisma.user.findUnique({
-        where: { id: user.id },
-        select: { householdId: true },
-      });
-
-      if (room.householdId !== userRecord?.householdId)
-        throw new ForbiddenException("User does not belong to this household");
-    }
-
-    if (data.sectionId) {
-      const section = await this.prisma.section.findUnique({
-        where: { id: data.sectionId },
-        select: { workplaceId: true },
-      });
-
-      if (!section) {
-        throw new BadRequestException("Section not found");
-      }
-
-      const userRecord = await this.prisma.user.findUnique({
-        where: { id: user.id },
-        select: { workplaceId: true },
-      });
-
-      if (section.workplaceId !== userRecord?.workplaceId) {
-        throw new ForbiddenException("User does not belong to this workplace");
-      }
-    }
-
-    if (data.roomId && data.sectionId)
+  private async checkLocation(
+    user: User,
+    { roomId, sectionId }: Pick<UpdateContainerDto, "roomId" | "sectionId">,
+  ) {
+    if (roomId && sectionId)
       throw new BadRequestException(
         "A container cannot belong to both a room and a section at the same time",
       );
+
+    if (roomId) {
+      const room = await this.prisma.room.findUnique({
+        where: { id: roomId },
+        select: { householdId: true },
+      });
+
+      if (!room) throw new BadRequestException("Room not found");
+      if (room.householdId !== user.householdId)
+        throw new ForbiddenException("User does not belong to this household");
+    }
+
+    if (sectionId) {
+      const section = await this.prisma.section.findUnique({
+        where: { id: sectionId },
+        select: { workplaceId: true },
+      });
+
+      if (!section) throw new BadRequestException("Section not found");
+      if (section.workplaceId !== user.workplaceId)
+        throw new ForbiddenException("User does not belong to this workplace");
+    }
+  }
+
+  async create(user: User, data: CreateContainerDto) {
+    await this.checkLocation(user, data);
 
     return this.prisma.container.create({
       data: {
@@ -185,12 +165,21 @@ export class ContainerService {
     });
   }
 
-  async update(user: User, containerId: string, data: UpdateContainerDto) {
+  async update(
+    user: User,
+    containerId: string,
+    { roomId, sectionId, ...data }: UpdateContainerDto,
+  ) {
     await this.findOneById(user, containerId);
+    await this.checkLocation(user, { roomId, sectionId });
 
     return this.prisma.container.update({
       where: { id: containerId },
-      data,
+      data: {
+        ...data,
+        ...(roomId ? { roomId, sectionId: null } : {}),
+        ...(sectionId ? { sectionId, roomId: null } : {}),
+      },
     });
   }
 

@@ -1,6 +1,6 @@
-import { IsString } from "class-validator";
+import { IsName } from "@neatnest/common/decorators/validation.decorator";
 
 export class CreateRoomDto {
-  @IsString()
+  @IsName()
   name: string;
 }

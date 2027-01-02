@@ -2,11 +2,18 @@ import { Injectable, NotFoundException } from "@nestjs/common";
 import { CreateRoomDto } from "@neatnest/room/dto/create-room.dto";
 import { UpdateRoomDto } from "@neatnest/room/dto/update-room.dto";
 import { PrismaService } from "@neatnest/prisma/prisma.service";
+import { StorageService } from "../storage/storage.service";
+import { findPhotos } from "../common/utils/find-photos";
+import { containerCounts, withCounts } from "../common/utils/count-contents";
+import { filterByText } from "../common/utils/match-text";
 import { User } from "@prisma/client";
 
 @Injectable()
 export class RoomService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private storageService: StorageService,
+  ) {}
 
   private async getHouseholdOrThrow(userId: string): Promise<string> {
     const user = await this.prisma.user.findUnique({
@@ -22,10 +29,13 @@ export class RoomService {
   async findByHousehold(user: User) {
     const householdId = await this.getHouseholdOrThrow(user.id);
 
-    return this.prisma.room.findMany({
+    const rooms = await this.prisma.room.findMany({
       where: { householdId },
+      include: containerCounts,
       orderBy: { createdAt: "desc" },
     });
+
+    return rooms.map(withCounts);
   }
 
   async findOneById(user: User, roomId: string) {
@@ -41,14 +51,11 @@ export class RoomService {
   }
 
   async searchForGlobal(searchTerm: string, householdId: string) {
-    return this.prisma.room.findMany({
-      where: {
-        name: { contains: searchTerm, mode: "insensitive" },
-        householdId,
-        deletedAt: null,
-      },
-      take: 20,
+    const rooms = await this.prisma.room.findMany({
+      where: { householdId, deletedAt: null },
     });
+
+    return filterByText(rooms, searchTerm, (room) => [room.name]);
   }
 
   async create(user: User, data: CreateRoomDto) {
@@ -73,7 +80,9 @@ export class RoomService {
 
   async remove(user: User, roomId: string) {
     await this.findOneById(user, roomId);
+    const photos = await findPhotos(this.prisma, { roomId });
     await this.prisma.room.delete({ where: { id: roomId } });
+    await this.storageService.deleteFilesByUrl(photos);
 
     return { message: "Room successfully deleted" };
   }

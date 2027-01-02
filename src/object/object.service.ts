@@ -3,6 +3,7 @@ import { CreateObjectDto } from "@neatnest/object/dto/create-object.dto";
 import { UpdateObjectDto } from "@neatnest/object/dto/update-object.dto";
 import { PrismaService } from "@neatnest/prisma/prisma.service";
 import { StorageService } from "@neatnest/storage/storage.service";
+import { filterByText, placeNames } from "@neatnest/common/utils/match-text";
 import { User, Prisma } from "@prisma/client";
 import { validateContainerAccess } from "@neatnest/common/utils/validate-container-access";
 
@@ -39,26 +40,14 @@ export class ObjectService {
     searchTerm: string,
     accessConditions: Prisma.ContainerWhereInput[],
   ) {
-    if (!accessConditions || accessConditions.length === 0) {
-      return [];
-    }
-
-    return this.prisma.object.findMany({
-      where: {
-        OR: [
-          { name: { contains: searchTerm, mode: "insensitive" } },
-          { category: { contains: searchTerm, mode: "insensitive" } },
-        ],
-        container: {
-          OR: accessConditions,
-        },
-        deletedAt: null,
-      },
+    const objects = await this.prisma.object.findMany({
+      where: { container: { OR: accessConditions }, deletedAt: null },
       include: {
         container: {
           select: {
             id: true,
             name: true,
+            number: true,
             roomId: true,
             sectionId: true,
             room: { select: { id: true, name: true } },
@@ -66,8 +55,13 @@ export class ObjectService {
           },
         },
       },
-      take: 20,
     });
+
+    return filterByText(objects, searchTerm, (object) => [
+      object.name,
+      object.category,
+      ...placeNames(object.container),
+    ]);
   }
 
   async create(user: User, data: CreateObjectDto) {
@@ -78,7 +72,6 @@ export class ObjectService {
         name: data.name,
         quantity: data.quantity,
         category: data.category,
-        image: data.image,
         containerId: data.containerId,
       },
     });
@@ -94,8 +87,6 @@ export class ObjectService {
   ) {
     const object = await this.findOneById(user, objectId);
 
-    await this.storageService.deleteFileByUrl(object.image);
-
     const filePath = `object/${objectId}-${Date.now()}.webp`;
     const imageUrl = await this.storageService.uploadFile(
       fileBuffer,
@@ -106,23 +97,29 @@ export class ObjectService {
       userRole,
     );
 
-    return this.prisma.object.update({
+    const updated = await this.prisma.object.update({
       where: { id: objectId },
       data: { image: imageUrl },
     });
+    await this.storageService.deleteFileByUrl(object.image);
+
+    return updated;
   }
 
   async update(user: User, objectId: string, data: UpdateObjectDto) {
     const object = await this.findOneById(user, objectId);
 
-    if (data.image === null && object.image) {
-      await this.storageService.deleteFileByUrl(object.image);
-    }
+    if (data.containerId)
+      await validateContainerAccess(this.prisma, user, data.containerId);
 
-    return this.prisma.object.update({
+    const updated = await this.prisma.object.update({
       where: { id: object.id },
       data,
     });
+    if (data.image === null)
+      await this.storageService.deleteFileByUrl(object.image);
+
+    return updated;
   }
 
   async remove(user: User, objectId: string) {

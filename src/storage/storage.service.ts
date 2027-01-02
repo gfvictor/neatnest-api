@@ -5,7 +5,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { ConfigService } from "@nestjs/config";
-import * as sharp from "sharp";
+import sharp from "sharp";
 
 @Injectable()
 export class StorageService {
@@ -113,6 +113,10 @@ export class StorageService {
     }
 
     return { message: "File successfully deleted" };
+  }
+
+  async deleteFilesByUrl(urls: (string | null)[]): Promise<void> {
+    await Promise.all(urls.map((url) => this.deleteFileByUrl(url)));
   }
 
   async deleteFileByUrl(url: string | null): Promise<void> {

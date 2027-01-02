@@ -8,6 +8,8 @@ import {
   Param,
   Req,
   UseGuards,
+  UsePipes,
+  ValidationPipe,
 } from "@nestjs/common";
 import { RoomService } from "./room.service";
 import { CreateRoomDto } from "./dto/create-room.dto";
@@ -31,11 +33,13 @@ export class RoomController {
   }
 
   @Post()
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async createRoom(@Req() req: UserRequest, @Body() data: CreateRoomDto) {
     return this.roomService.create(req.user, data);
   }
 
   @Patch(":id")
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async updateRoom(
     @Req() req: UserRequest,
     @Param("id") roomId: string,

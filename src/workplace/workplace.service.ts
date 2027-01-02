@@ -19,15 +19,13 @@ export class WorkplaceService {
     if (user?.workplaceId)
       throw new BadRequestException("User already has a workplace");
 
-    const workplace = await this.prisma.workplace.create({ data: {} });
-
-    await this.prisma.user.update({
+    const { workplace } = await this.prisma.user.update({
       where: { id: userId },
-      data: {
-        workplaceId: workplace.id,
-        workUse: true,
-      },
+      data: { workUse: true, workplace: { create: {} } },
+      select: { workplace: true },
     });
+
+    return workplace;
   }
 
   async findByUserId(userId: string) {

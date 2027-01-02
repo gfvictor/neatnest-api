@@ -8,6 +8,8 @@ import {
   Param,
   Req,
   UseGuards,
+  UsePipes,
+  ValidationPipe,
 } from "@nestjs/common";
 import { SectionService } from "./section.service";
 import { CreateSectionDto } from "./dto/create-section.dto";
@@ -34,11 +36,13 @@ export class SectionController {
   }
 
   @Post()
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async createSection(@Req() req: UserRequest, @Body() data: CreateSectionDto) {
     return this.sectionService.create(req.user, data);
   }
 
   @Patch(":id")
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async updateSection(
     @Req() req: UserRequest,
     @Param("id") sectionId: string,

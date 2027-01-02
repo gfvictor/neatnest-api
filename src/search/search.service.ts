@@ -24,8 +24,6 @@ export class SearchService {
     }
 
     const searchTerm = query.trim();
-    const isNumeric = !isNaN(Number(searchTerm));
-    const searchNumber = isNumeric ? Number(searchTerm) : undefined;
 
     const accessConditions: Prisma.ContainerWhereInput[] = [];
 
@@ -47,12 +45,7 @@ export class SearchService {
 
     const [objects, containers, rooms, sections] = await Promise.all([
       this.objectService.searchForGlobal(searchTerm, accessConditions),
-      this.containerService.searchForGlobal(
-        searchTerm,
-        isNumeric,
-        searchNumber,
-        accessConditions,
-      ),
+      this.containerService.searchForGlobal(searchTerm, accessConditions),
 
       shouldSearchHousehold
         ? this.roomService.searchForGlobal(searchTerm, user.householdId!)

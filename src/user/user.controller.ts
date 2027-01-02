@@ -42,21 +42,14 @@ export class UserController {
   }
 
   @Get(":id")
-  @Roles("ADMIN", "USER")
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  async findOne(@Param("id") id: string) {
+  @UseGuards(JwtAuthGuard)
+  async findOne(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+    this.checkAccess(req, id);
     return this.userService.findOne(id);
   }
 
-  @Patch(":id")
-  @Roles("ADMIN", "USER")
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @UsePipes(new ValidationPipe({ whitelist: true }))
-  async update(@Param("id") id: string, @Body() data: UpdateUserDto) {
-    return this.userService.update(id, data);
-  }
-
   @Patch("avatar")
+  @UseGuards(JwtAuthGuard)
   @UseInterceptors(FileInterceptor("file"))
   async uploadUserAvatar(
     @Req() req: AuthenticatedRequest,
@@ -72,6 +65,18 @@ export class UserController {
       file.buffer,
       file.mimetype,
     );
+  }
+
+  @Patch(":id")
+  @UseGuards(JwtAuthGuard)
+  @UsePipes(new ValidationPipe({ whitelist: true }))
+  async update(
+    @Req() req: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Body() data: UpdateUserDto,
+  ) {
+    this.checkAccess(req, id);
+    return this.userService.update(id, data);
   }
 
   @Patch(":id/role")
@@ -93,5 +98,10 @@ export class UserController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   async delete(@Param("id") id: string) {
     return this.userService.delete(id);
+  }
+
+  private checkAccess({ user }: AuthenticatedRequest, id: string) {
+    if (user.id !== id && user.role !== Role.ADMIN)
+      throw new ForbiddenException("You do not have access to this user");
   }
 }

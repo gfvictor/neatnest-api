@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { StorageService } from "../storage/storage.service";
 import { UpdateUserDto } from "./dto/update-user.dto";
@@ -25,12 +29,20 @@ export class UserService {
     return this.findUserOrThrow(id);
   }
 
-  async update(id: string, data: UpdateUserDto) {
+  async update(id: string, { email: newEmail, ...data }: UpdateUserDto) {
     await this.findUserOrThrow(id);
+
+    const email = newEmail?.trim().toLowerCase();
+    if (email) {
+      const owner = await this.prisma.user.findFirst({
+        where: { email: { equals: email, mode: "insensitive" }, NOT: { id } },
+      });
+      if (owner) throw new ConflictException("E-mail already registered");
+    }
 
     return this.prisma.user.update({
       where: { id },
-      data,
+      data: { ...data, email },
     });
   }
 
@@ -65,6 +77,7 @@ export class UserService {
       where: { id: userId },
       data: { avatar: avatarUrl },
     });
+    await this.storageService.deleteFileByUrl(user.avatar);
 
     return { message: "Avatar updated successfully", avatarUrl };
   }

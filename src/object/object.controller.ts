@@ -8,6 +8,8 @@ import {
   Param,
   Req,
   UseGuards,
+  UsePipes,
+  ValidationPipe,
   UseInterceptors,
   UploadedFile,
   BadRequestException,
@@ -39,11 +41,13 @@ export class ObjectController {
   }
 
   @Post()
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async createObject(@Req() req: UserRequest, @Body() data: CreateObjectDto) {
     return this.objectService.create(req.user, data);
   }
 
   @Patch(":id")
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async updateObject(
     @Req() req: UserRequest,
     @Param("id") objectId: string,

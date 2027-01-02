@@ -1,7 +1,6 @@
-import { IsString, Matches } from "class-validator";
+import { IsName } from "@neatnest/common/decorators/validation.decorator";
 
 export class CreateSectionDto {
-  @IsString()
-  @Matches(/\S/, { message: "name should not be empty" })
+  @IsName()
   name: string;
 }

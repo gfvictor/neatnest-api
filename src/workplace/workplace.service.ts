@@ -3,12 +3,16 @@ import {
   NotFoundException,
   BadRequestException,
 } from "@nestjs/common";
-import { UpdateWorkplaceDto } from "./dto/update-workplace.dto";
 import { PrismaService } from "../prisma/prisma.service";
+import { StorageService } from "../storage/storage.service";
+import { findPhotos } from "../common/utils/find-photos";
 
 @Injectable()
 export class WorkplaceService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private storageService: StorageService,
+  ) {}
 
   async createForUser(userId: string) {
     const user = await this.prisma.user.findUnique({
@@ -42,19 +46,21 @@ export class WorkplaceService {
     });
   }
 
-  async update(userId: string, data: UpdateWorkplaceDto) {
-    const workplace = await this.findByUserId(userId);
-
-    return this.prisma.workplace.update({
-      where: { id: workplace?.id },
-      data,
-    });
-  }
-
   async remove(userId: string) {
     const workplace = await this.findByUserId(userId);
+    if (!workplace) throw new NotFoundException("Workplace not found");
 
-    await this.prisma.workplace.delete({ where: { id: workplace?.id } });
+    const photos = await findPhotos(this.prisma, {
+      section: { workplaceId: workplace.id },
+    });
+    await this.prisma.$transaction([
+      this.prisma.user.updateMany({
+        where: { workplaceId: workplace.id },
+        data: { workplaceId: null },
+      }),
+      this.prisma.workplace.delete({ where: { id: workplace.id } }),
+    ]);
+    await this.storageService.deleteFilesByUrl(photos);
 
     return { message: "Workplace successfully deleted" };
   }

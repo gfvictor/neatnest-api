@@ -1,19 +1,17 @@
-import { IsString, IsInt, IsOptional } from "class-validator";
+import { IsInt, IsOptional, IsString, Min } from "class-validator";
+import { IsName } from "@neatnest/common/decorators/validation.decorator";
 
 export class CreateObjectDto {
-  @IsString()
+  @IsName()
   name: string;
 
   @IsInt()
+  @Min(0)
   quantity: number;
 
   @IsString()
   @IsOptional()
   category?: string;
-
-  @IsString()
-  @IsOptional()
-  image?: string;
 
   @IsString()
   containerId: string;

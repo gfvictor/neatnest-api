@@ -1,17 +1,21 @@
-import { IsInt, IsOptional, IsString } from "class-validator";
+import { Equals, IsInt, IsOptional, IsString } from "class-validator";
+import {
+  IsName,
+  IsOmittable,
+} from "@neatnest/common/decorators/validation.decorator";
 
 export class UpdateContainerDto {
-  @IsString()
-  @IsOptional()
+  @IsOmittable()
+  @IsName()
   name?: string;
 
   @IsInt()
   @IsOptional()
-  number?: number;
+  number?: number | null;
 
-  @IsString()
-  @IsOptional()
-  image?: string;
+  @IsOmittable()
+  @Equals(null)
+  image?: null;
 
   @IsString()
   @IsOptional()

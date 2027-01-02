@@ -2,20 +2,30 @@ import { Injectable, NotFoundException } from "@nestjs/common";
 import { CreateSectionDto } from "./dto/create-section.dto";
 import { UpdateSectionDto } from "./dto/update-section.dto";
 import { PrismaService } from "../prisma/prisma.service";
+import { StorageService } from "../storage/storage.service";
+import { findPhotos } from "../common/utils/find-photos";
+import { containerCounts, withCounts } from "../common/utils/count-contents";
+import { filterByText } from "../common/utils/match-text";
 import { User } from "@prisma/client";
 
 @Injectable()
 export class SectionService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private storageService: StorageService,
+  ) {}
 
   async findByWorkplace(user: User) {
     if (!user.workplaceId)
       throw new NotFoundException("Workplace not found for this user");
 
-    return this.prisma.section.findMany({
+    const sections = await this.prisma.section.findMany({
       where: { workplaceId: user.workplaceId },
+      include: containerCounts,
       orderBy: { createdAt: "desc" },
     });
+
+    return sections.map(withCounts);
   }
 
   async findOneById(user: User, sectionId: string) {
@@ -33,14 +43,11 @@ export class SectionService {
   }
 
   async searchForGlobal(searchTerm: string, workplaceId: string) {
-    return this.prisma.section.findMany({
-      where: {
-        name: { contains: searchTerm, mode: "insensitive" },
-        workplaceId,
-        deletedAt: null,
-      },
-      take: 20,
+    const sections = await this.prisma.section.findMany({
+      where: { workplaceId, deletedAt: null },
     });
+
+    return filterByText(sections, searchTerm, (section) => [section.name]);
   }
 
   async create(user: User, data: CreateSectionDto) {
@@ -66,7 +73,9 @@ export class SectionService {
 
   async remove(user: User, sectionId: string) {
     await this.findOneById(user, sectionId);
+    const photos = await findPhotos(this.prisma, { sectionId });
     await this.prisma.section.delete({ where: { id: sectionId } });
+    await this.storageService.deleteFilesByUrl(photos);
 
     return { message: "Section successfully deleted" };
   }

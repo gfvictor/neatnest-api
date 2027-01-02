@@ -2,8 +2,8 @@ import { S3Client } from "@aws-sdk/client-s3";
 import { INestApplication } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { Test } from "@nestjs/testing";
-import * as sharp from "sharp";
-import * as request from "supertest";
+import sharp from "sharp";
+import request from "supertest";
 import { App } from "supertest/types";
 import { AppModule } from "../src/app.module";
 import { AuthService, AuthTokens } from "../src/auth/auth.service";
@@ -24,6 +24,19 @@ describe("NeatNest API (e2e)", () => {
       .set("cf-connecting-ip", `10.0.0.${++clientIp}`)
       .send({ email, password });
   const bearer = (tokens: AuthTokens) => `Bearer ${tokens.accessToken}`;
+
+  const as = (tokens: AuthTokens) => {
+    const call = (method: "get" | "post" | "patch" | "delete") => {
+      return (path: string) =>
+        http()[method](path).set("Authorization", bearer(tokens));
+    };
+    return {
+      get: call("get"),
+      post: call("post"),
+      patch: call("patch"),
+      delete: call("delete"),
+    };
+  };
 
   const migratedUser = (id: string, email: string) =>
     prisma.user.create({
@@ -239,19 +252,185 @@ describe("NeatNest API (e2e)", () => {
     });
   });
 
+  describe("lists", () => {
+    it("counts what is inside each room, section and container", async () => {
+      const api = as(await signIn("ana@test.dev"));
+      await prisma.container.create({
+        data: {
+          id: "shelf",
+          name: "Estante",
+          roomId: "room-ana",
+          objects: {
+            create: ["A", "B", "C", "D"].map((name, i) => ({
+              name,
+              quantity: 1,
+              createdAt: new Date(2026, 0, i + 1),
+            })),
+          },
+        },
+      });
+      await api.post("/section").send({ name: "Copa" }).expect(201);
+
+      const rooms = await api.get("/room").expect(200);
+      expect(rooms.body).toMatchObject([
+        { id: "room-ana", containerCount: 2, objectCount: 5 },
+      ]);
+      expect((rooms.body as object[])[0]).not.toHaveProperty("containers");
+
+      const sections = await api.get("/section").expect(200);
+      expect(sections.body).toMatchObject([
+        { name: "Copa", containerCount: 0, objectCount: 0 },
+      ]);
+
+      const containers = await api.get("/container").expect(200);
+      expect(containers.body).toMatchObject([
+        { id: "shelf", objectCount: 4, preview: ["D", "C", "B"] },
+        { id: "container-ana", objectCount: 1, preview: ["Cabo"] },
+      ]);
+    });
+
+    it("searches without accents, by number and by place", async () => {
+      const api = as(await signIn("ana@test.dev"));
+      await prisma.container.create({
+        data: {
+          name: "Armário",
+          number: 12,
+          roomId: "room-ana",
+          objects: { create: { name: "Xícara", quantity: 1 } },
+        },
+      });
+      const search = async (q: string) => {
+        const res = await api
+          .get(`/search?q=${encodeURIComponent(q)}`)
+          .expect(200);
+        const found = res.body as Record<string, { name: string }[]>;
+        return [found.objects, found.containers, found.rooms].map((list) =>
+          list.map((item) => item.name),
+        );
+      };
+
+      expect(await search("XICARA")).toEqual([["Xícara"], [], []]);
+      expect(await search("armario 12")).toEqual([["Xícara"], ["Armário"], []]);
+      expect(await search("quarto")).toEqual([
+        ["Cabo", "Xícara"],
+        ["Armário", "Caixa"],
+        ["Quarto"],
+      ]);
+      expect(await search("%")).toEqual([[], [], []]);
+    });
+  });
+
+  describe("objects", () => {
+    it("moves an object only to a container of the same user", async () => {
+      const api = as(await signIn("ana@test.dev"));
+      await prisma.container.create({
+        data: { id: "drawer", name: "Gaveta", roomId: "room-ana" },
+      });
+
+      const moved = await api
+        .patch("/object/object-ana")
+        .send({ containerId: "drawer" })
+        .expect(200);
+      expect(moved.body).toMatchObject({ containerId: "drawer", quantity: 2 });
+
+      await api
+        .patch("/object/object-ana")
+        .send({ containerId: "container-bia" })
+        .expect(403);
+      await api
+        .patch("/object/object-ana")
+        .send({ containerId: "nowhere" })
+        .expect(404);
+      await api
+        .patch("/object/object-ana")
+        .send({ container: { connect: { id: "container-bia" } } })
+        .expect(200);
+      expect(
+        await prisma.object.findUnique({ where: { id: "object-ana" } }),
+      ).toMatchObject({ containerId: "drawer" });
+    });
+
+    it("rejects invalid bodies and clears the category", async () => {
+      const api = as(await signIn("ana@test.dev"));
+      await api.post("/room").send({ name: " " }).expect(400);
+      await api.patch("/room/room-ana").send({ name: null }).expect(400);
+      await api
+        .post("/container")
+        .send({ name: "Caixa", roomId: "room-ana", number: "2" })
+        .expect(400);
+
+      const object = { name: "Copo", containerId: "container-ana" };
+      await api.post("/object").send(object).expect(400);
+      await api
+        .post("/object")
+        .send({ ...object, quantity: 1.5 })
+        .expect(400);
+      for (const body of [
+        { name: "" },
+        { quantity: null },
+        { quantity: -1 },
+        { containerId: null },
+        { image: "https://photos.test/objects/of-someone-else.webp" },
+      ])
+        await api.patch("/object/object-ana").send(body).expect(400);
+
+      await api
+        .patch("/object/object-ana")
+        .send({ category: "Louça" })
+        .expect(200);
+      const cleared = await api
+        .patch("/object/object-ana")
+        .send({ category: null })
+        .expect(200);
+      expect(cleared.body).toMatchObject({ name: "Cabo", category: null });
+    });
+  });
+
+  describe("accounts", () => {
+    it("lets a user see and change only their own profile", async () => {
+      const api = as(await signIn("ana@test.dev"));
+      await api.get("/user/bia").expect(403);
+      await api.patch("/user/bia").send({ name: "x" }).expect(403);
+      await api.get("/user").expect(403);
+
+      await api
+        .patch("/user/ana")
+        .send({ name: "Ana", email: "Ana.New@test.dev", role: "ADMIN" })
+        .expect(200);
+      await api.patch("/user/ana").send({ email: "BIA@test.dev" }).expect(409);
+      expect(
+        await prisma.user.findUnique({ where: { id: "ana" } }),
+      ).toMatchObject({ name: "Ana", email: "ana.new@test.dev", role: "USER" });
+    });
+
+    it("lets an admin change another user", async () => {
+      await prisma.user.update({
+        where: { id: "ana" },
+        data: { role: "ADMIN" },
+      });
+      const api = as(await signIn("ana@test.dev"));
+      await api.patch("/user/bia").send({ name: "Bia" }).expect(200);
+    });
+
+    it("never deletes the account along with a home or a workplace", async () => {
+      const api = as(await signIn("ana@test.dev"));
+      await api.delete("/household").expect(403);
+      await api.delete("/workplace").expect(403);
+
+      await prisma.user.update({
+        where: { id: "ana" },
+        data: { role: "ADMIN" },
+      });
+      await api.delete("/household").expect(200);
+      await api.delete("/workplace").expect(200);
+      expect(
+        await prisma.user.findUnique({ where: { id: "ana" } }),
+      ).toMatchObject({ householdId: null, workplaceId: null });
+      expect(await prisma.room.count()).toBe(1);
+    });
+  });
+
   describe("workplace", () => {
-    const as = (tokens: AuthTokens) => {
-      const call = (method: "get" | "post" | "patch" | "delete") => {
-        return (path: string) =>
-          http()[method](path).set("Authorization", bearer(tokens));
-      };
-      return {
-        get: call("get"),
-        post: call("post"),
-        patch: call("patch"),
-        delete: call("delete"),
-      };
-    };
     const created = (res: { body: unknown }) => res.body as { id: string };
 
     const stockedSection = async (tokens: AuthTokens) => {
@@ -480,6 +659,85 @@ describe("NeatNest API (e2e)", () => {
         .expect(200);
       expect((cleared.body as { image: null }).image).toBeNull();
       expect(commands().map((c) => c.name)).toEqual(["DeleteObjectCommand"]);
+    });
+
+    it("keeps the current photo when the new one fails to upload", async () => {
+      const tokens = await signIn("ana@test.dev");
+      for (const [path, table] of [
+        ["/object/object-ana", prisma.object],
+        ["/container/container-ana", prisma.container],
+      ] as const) {
+        const first = await upload(tokens, `${path}/image`).expect(200);
+        const { id, image } = first.body as { id: string; image: string };
+
+        send.mockClear();
+        send.mockImplementationOnce(() => Promise.reject(new Error("offline")));
+        await upload(tokens, `${path}/image`).expect(400);
+        expect(commands().map((c) => c.name)).toEqual(["PutObjectCommand"]);
+        const query = { where: { id }, select: { image: true } };
+        const kept =
+          table === prisma.object
+            ? await prisma.object.findUnique(query)
+            : await prisma.container.findUnique(query);
+        expect(kept).toEqual({ image });
+      }
+    });
+
+    it("removes the photos of everything inside what is deleted", async () => {
+      const tokens = await signIn("ana@test.dev");
+      const api = as(tokens);
+      const url = (name: string) => `https://photos.test/objects/${name}.webp`;
+      const stock = (id: string, place: object) =>
+        prisma.container.create({
+          data: {
+            id,
+            name: id,
+            image: url(`${id}-box`),
+            ...place,
+            objects: {
+              create: [
+                { name: "a", quantity: 1, image: url(`${id}-a`) },
+                { name: "b", quantity: 1 },
+              ],
+            },
+          },
+        });
+      const section = await api.post("/section").send({ name: "S" });
+      const sectionId = (section.body as { id: string }).id;
+      await stock("one", { roomId: "room-ana" });
+      await stock("two", { roomId: "room-ana" });
+      await stock("three", { sectionId });
+      await stock("other", { roomId: "room-bia" });
+
+      for (const [path, id] of [
+        ["/container/one", "one"],
+        ["/room/room-ana", "two"],
+        [`/section/${sectionId}`, "three"],
+      ]) {
+        send.mockClear();
+        await api.delete(path).expect(200);
+        expect(
+          commands()
+            .map((c) => c.input.Key)
+            .sort(),
+        ).toEqual([`objects/${id}-a.webp`, `objects/${id}-box.webp`]);
+      }
+    });
+
+    it("replaces the user's avatar", async () => {
+      const tokens = await signIn("ana@test.dev");
+      await http().patch("/user/avatar").expect(401);
+      const first = await upload(tokens, "/user/avatar").expect(200);
+      const { avatarUrl } = first.body as { avatarUrl: string };
+      send.mockClear();
+      await upload(tokens, "/user/avatar").expect(200);
+      expect(commands()).toContainEqual({
+        name: "DeleteObjectCommand",
+        input: {
+          Bucket: "e2e-bucket",
+          Key: avatarUrl.replace("https://photos.test/", ""),
+        },
+      });
     });
 
     it("uploads a container's photo", async () => {

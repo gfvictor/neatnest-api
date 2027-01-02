@@ -1,10 +1,14 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
-import { UpdateHouseholdDto } from "./dto/update-household.dto";
 import { PrismaService } from "../prisma/prisma.service";
+import { StorageService } from "../storage/storage.service";
+import { findPhotos } from "../common/utils/find-photos";
 
 @Injectable()
 export class HouseholdService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private storageService: StorageService,
+  ) {}
 
   async findByUserId(userId: string) {
     const user = await this.prisma.user.findUnique({
@@ -27,21 +31,21 @@ export class HouseholdService {
     return household;
   }
 
-  async update(userId: string, data: UpdateHouseholdDto) {
-    const household = await this.findByUserId(userId);
-    if (!household) throw new NotFoundException("Household not found");
-
-    return this.prisma.household.update({
-      where: { id: household.id },
-      data,
-    });
-  }
-
   async remove(userId: string) {
     const household = await this.findByUserId(userId);
     if (!household) throw new NotFoundException("Household not found");
 
-    await this.prisma.household.delete({ where: { id: household.id } });
+    const photos = await findPhotos(this.prisma, {
+      room: { householdId: household.id },
+    });
+    await this.prisma.$transaction([
+      this.prisma.user.updateMany({
+        where: { householdId: household.id },
+        data: { householdId: null },
+      }),
+      this.prisma.household.delete({ where: { id: household.id } }),
+    ]);
+    await this.storageService.deleteFilesByUrl(photos);
 
     return { message: "Household successfully deleted" };
   }

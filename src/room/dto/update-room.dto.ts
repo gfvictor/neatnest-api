@@ -1,7 +1,10 @@
-import { IsOptional, IsString } from "class-validator";
+import {
+  IsName,
+  IsOmittable,
+} from "@neatnest/common/decorators/validation.decorator";
 
 export class UpdateRoomDto {
-  @IsString()
-  @IsOptional()
+  @IsOmittable()
+  @IsName()
   name?: string;
 }

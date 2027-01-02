@@ -1,19 +1,23 @@
-import { IsString, IsEmail, IsBoolean, IsOptional } from "class-validator";
+import { IsBoolean, IsEmail } from "class-validator";
+import {
+  IsName,
+  IsOmittable,
+} from "@neatnest/common/decorators/validation.decorator";
 
 export class UpdateUserDto {
-  @IsString()
-  @IsOptional()
-  name: string;
+  @IsOmittable()
+  @IsName()
+  name?: string;
 
+  @IsOmittable()
   @IsEmail()
-  @IsOptional()
-  email: string;
+  email?: string;
 
+  @IsOmittable()
   @IsBoolean()
-  @IsOptional()
   homeUse?: boolean;
 
+  @IsOmittable()
   @IsBoolean()
-  @IsOptional()
   workUse?: boolean;
 }
